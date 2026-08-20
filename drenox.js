@@ -46,6 +46,15 @@ async function downloadMedia(message, type) {
 // CACHE MAPS & STORAGE
 // ═══════════════════════════════════════════════════════════
 const { getSetting, setSetting } = require("./Settings.js")
+const {
+  executePlugin,
+  getPlugin,
+  getPluginList,
+  installPlugin,
+  loadPlugins,
+  removePlugin,
+  validatePluginName
+} = require('./plugin-system')
 const groupCache = new Map(); // Cache group metadata
 const groupMetadataCache = new Map();
 const loadingAnimations = new Map()
@@ -671,7 +680,7 @@ function makeResponseFlirty(response, userMessage) {
 // ═══════════════════════════════════════════════════════════
 // MAIN MESSAGE HANDLER FUNCTION
 // ═══════════════════════════════════════════════════════════
-async function handleMessage(bad, m, chatUpdate, store) {
+async function handleCommandMessage(bad, m, chatUpdate, store) {
   try {
     if (!m || !m.key) return
     
@@ -838,6 +847,30 @@ if (global.autobio) {
     });
   }
 };
+
+    // ==================== DYNAMIC PLUGIN COMMANDS ====================
+    if (isCmd && !isBot && !['addplugin', 'delplugin', 'plugins'].includes(command)) {
+      const pluginHandled = await executePlugin(command, {
+        sock: bad,
+        message: m,
+        args: args.slice(1),
+        text,
+        reply,
+        context: {
+          from,
+          sender,
+          pushname,
+          isGroup: m.isGroup,
+          isAdmins,
+          isCreator,
+          isBotAdmins,
+          groupMetadata,
+          prefix,
+          command
+        }
+      })
+      if (pluginHandled) return
+    }
 
     const menuCommands = ['menu', 'allmenu', 'downloadmenu', 'dlmenu', 'admin', 'adminmenu', 'gamemenu', 'stickermenu', 'gphelp', 'groupmenu', 'helpmenu', 'help']
     
@@ -3245,7 +3278,7 @@ ${welcomeText}`)
               : '❌ ᴡᴇʟᴄᴏᴍᴇ ᴍᴇssᴀɢᴇs ᴅɪsᴀʙʟᴇᴅ!')
           }
 
-          const enabled = getSetting(groupId, 'welcome', false)
+          const enabled = getSetting(groupId, 'welcome', true)
           const custom = getSetting(groupId, 'customWelcome', '')
           return reply(`👋 *ᴡᴇʟᴄᴏᴍᴇ sᴛᴀᴛᴜs:* ${enabled ? '✅ ᴏɴ' : '❌ ᴏғғ'}${custom ? `\n\n*ᴄᴜsᴛᴏᴍ ᴍᴇssᴀɢᴇ:*\n${custom}` : ''}
 
@@ -3298,7 +3331,7 @@ ${goodbyeText}`)
               : '❌ ɢᴏᴏᴅʙʏᴇ ᴍᴇssᴀɢᴇs ᴅɪsᴀʙʟᴇᴅ!')
           }
 
-          const enabled = getSetting(groupId, 'goodbye', false)
+          const enabled = getSetting(groupId, 'goodbye', true)
           const custom = getSetting(groupId, 'customGoodbye', '')
           return reply(`👋 *ɢᴏᴏᴅʙʏᴇ sᴛᴀᴛᴜs:* ${enabled ? '✅ ᴏɴ' : '❌ ᴏғғ'}${custom ? `\n\n*ᴄᴜsᴛᴏᴍ ᴍᴇssᴀɢᴇ:*\n${custom}` : ''}
 
@@ -12720,6 +12753,69 @@ case 'test': {
 break
 
 // ═══════════════════════════════════════════════════════════
+// ═══════════════════════════════════════════════════════════
+// PLUGIN MANAGEMENT
+// ═══════════════════════════════════════════════════════════
+case 'addplugin': {
+  if (!isCreator && !isAdmins) return reply('ᴀᴅᴍɪɴs ᴏʀ ᴏᴡɴᴇʀ ᴏɴʟʏ.')
+
+  const pluginFile = m.quoted && typeof m.quoted.download === 'function'
+    ? m.quoted
+    : (m.mtype === 'documentMessage' && typeof m.download === 'function' ? m : null)
+  const requestedName = text.trim() || pluginFile?.msg?.fileName || ''
+  if (!pluginFile) {
+    return reply('❌ Reply to a JavaScript document with `.addplugin filename.js`.')
+  }
+  if (!requestedName) {
+    return reply('❌ Provide a filename, for example: `.addplugin hello.js`')
+  }
+
+  try {
+    const filename = validatePluginName(requestedName)
+    const mimeType = String(pluginFile.msg?.mimetype || '').toLowerCase()
+    const originalName = String(pluginFile.msg?.fileName || '').toLowerCase()
+    if (mimeType && !mimeType.includes('javascript') && !mimeType.includes('text/plain') && !originalName.endsWith('.js')) {
+      return reply('❌ Only JavaScript plugin documents are allowed.')
+    }
+
+    const source = await pluginFile.download()
+    if (!source || (Buffer.isBuffer(source) && source.length === 0)) {
+      return reply('❌ Plugin document could not be downloaded.')
+    }
+
+    const plugin = installPlugin(filename, source)
+    return reply(`✅ *Plugin installed successfully.*\n\n📄 File: ${plugin.filename}\n⚡ Commands: ${plugin.commands.map(item => `.${item}`).join(', ')}`)
+  } catch (error) {
+    console.error('❌ Add plugin error:', error)
+    return reply(`⚠️ Plugin install failed: ${error.message}`)
+  }
+}
+break
+
+case 'delplugin': {
+  if (!isCreator && !isAdmins) return reply('ᴀᴅᴍɪɴs ᴏʀ ᴏᴡɴᴇʀ ᴏɴʟʏ.')
+  const requestedName = text.trim()
+  if (!requestedName) return reply('❌ Use `.delplugin filename.js`')
+
+  try {
+    const filename = removePlugin(requestedName)
+    return reply(`✅ Plugin deleted and commands reloaded: ${filename}`)
+  } catch (error) {
+    console.error('❌ Delete plugin error:', error)
+    return reply(`⚠️ Plugin delete failed: ${error.message}`)
+  }
+}
+break
+
+case 'plugins': {
+  const plugins = getPluginList()
+  if (plugins.length === 0) return reply('🔌 No plugins are currently loaded.')
+
+  const list = plugins.map((plugin, index) => `${index + 1}. ${plugin.filename}\n   Commands: ${plugin.commands.map(item => `.${item}`).join(', ')}${plugin.description ? `\n   ${plugin.description}` : ''}`).join('\n\n')
+  return reply(`🔌 *Loaded plugins:*\n\n${list}`)
+}
+break
+
 // DEFAULT & EVAL
 // ═══════════════════════════════════════════════════════════
 
@@ -12897,16 +12993,14 @@ module.exports = async function handleMessage(bad, mek, chatUpdate, store) {
             if (fromMe) continue
             
 // ==================== EXTRACT MESSAGE BODY ====================
-// group only
-if (!chatId.endsWith('@g.us')) return
+const chatId = msg.key.remoteJid
+if (!chatId || !chatId.endsWith('@g.us')) return
 
 // ignore bot messages
 if (msg.key.fromMe) return
 
 // body extract
 const messageTypes = msg.message
-
-const chatId = msg.key.remoteJid
 let body = messageTypes?.conversation || 
            messageTypes?.extendedTextMessage?.text || 
            messageTypes?.imageMessage?.caption || 
@@ -12914,6 +13008,20 @@ let body = messageTypes?.conversation ||
            messageTypes?.audioMessage?.caption ||
            messageTypes?.documentMessage?.caption ||
            ''
+
+// ==================== COMMAND DISPATCH ====================
+// The outer message loop must forward prefixed messages to the command handler.
+const commandPrefixes = ['.', '/', '#', '!', '@'];
+const isCommandMessage = commandPrefixes.some(commandPrefix => body.startsWith(commandPrefix));
+if (isCommandMessage) {
+  try {
+    const commandMessage = smsg(bad, msg, store);
+    await handleCommandMessage(bad, commandMessage, chatUpdate, store);
+  } catch (commandError) {
+    console.error('❌ Command dispatch error:', commandError.message);
+  }
+  continue;
+}
 
 // bot admin check
 const metadata = await bad.groupMetadata(chatId)
@@ -13202,7 +13310,7 @@ module.exports.setupEventListeners = function(bad, store) {
 
             for (const participant of changedParticipants) {
                 if (action === 'add') {
-                    if (getSetting(id, 'welcome', false)) {
+                    if (getSetting(id, 'welcome', true)) {
                         await sendWelcomeMessage(participant);
                     }
 
@@ -13232,7 +13340,7 @@ module.exports.setupEventListeners = function(bad, store) {
                         }
                     }
                 } else if (action === 'remove') {
-                    if (getSetting(id, 'goodbye', false)) {
+                    if (getSetting(id, 'goodbye', true)) {
                         await sendGoodbyeMessage(participant);
                     }
                 } else if (action === 'promote' || action === 'demote') {
@@ -13486,8 +13594,8 @@ module.exports.setupEventListeners = function(bad, store) {
 };
 
 // ==================== OTHER EXPORTS ====================
+// Keep the outer message loop as the default export; attach helper APIs to it.
 const setupEventListeners = module.exports.setupEventListeners;
-module.exports = handleMessage; // ✅ Main handler (MUST BE FIRST)
 module.exports.setupEventListeners = setupEventListeners;
 module.exports.groupMetadataCache = groupMetadataCache;
 module.exports.refreshGroupMetadata = refreshGroupMetadata;
